@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.3.11] - 2026-12-03
+
+### Changed
+
+- The first sandbox-creating command for a canonical project directory now
+  saves the fully resolved defaults as that directory's protected profile,
+  even when the user supplied only `-y`. Later commands reuse that snapshot;
+  profiles are directory-specific and no longer depend on the selected agent
+  preset. Compatible legacy preset-named profiles are read and migrated on the
+  next sandbox lifecycle command.
+- Added `--name NAME` as a validated, protected per-project sandbox-name
+  setting. Unlike the temporary `SBXR_NAME` environment override, the saved
+  name is reused by later commands; presets continue to describe agent/tool
+  composition rather than the sandbox's display name.
+- New project profiles include the checksum-pinned, loopback-only Orca Server
+  integration by default and install it during initial sandbox bootstrap.
+  `sbxr orca PATH` now takes a contract-verified fast path when the sandbox is
+  already running and Orca is complete: it skips both the unchanged Docker
+  environment plan and the installer, then prints the current pairing URL.
+  `--no-orca` remains an explicit opt-out, and saved profiles that already
+  disable Orca remain disabled. Existing default sandboxes created without
+  Orca require one explicit recreation before they use the new default; host
+  project files are unaffected.
+
+### Tests
+
+- Added regression coverage proving first-use default persistence, exact
+  canonical-directory identity across presets, legacy-profile migration, and
+  refusal to overwrite a concurrently selected profile.
+- Added regression coverage for the default Orca kit and loopback port, the
+  `--no-orca` environment, review-mode exclusion, and default integration
+  health state. Live default creation and repeated `sbxr orca` use were also
+  exercised against a fresh disposable project, including installer reuse and
+  the contract-verified fast path.
+
 ## [0.3.10] - 2026-11-18
 
 ### Security

@@ -96,7 +96,7 @@ The binary is deliberately split by responsibility:
 | `node_tools.rs` | Embedded lockfile delivery, exact Node-tool installation, and hash-checked reuse |
 | `github_proxy.rs` | Checksum-pinned guest gh plus sentinel-only HTTPS credential helper |
 | `browser.rs` | Optional Playwright MCP registration |
-| `orca.rs` | Optional checksum-pinned Orca headless install and pairing |
+| `orca.rs` | Default checksum-pinned Orca headless installation, reuse detection, and pairing |
 | `vscode.rs` | Remote-SSH launch and VS Code extension mirroring |
 | `sync.rs` | Agent configuration selection/transfer and persistent bootstrap state |
 | `embedded.rs` | Compile-time inclusion and materialization of kit specifications |

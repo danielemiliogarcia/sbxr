@@ -84,8 +84,11 @@ exit 1
 "#;
 
 pub(crate) fn ensure_installed(context: &Context, sandbox_name: &str) -> Result<(), String> {
+    if installed(context, sandbox_name)? {
+        return Ok(());
+    }
     let script = installation_script();
-    println!("==> installing checksum-pinned Orca {VERSION} (optional integration)");
+    println!("==> installing checksum-pinned Orca {VERSION} (default integration)");
     process::run_checked(
         sbx::exec_command(context.preserve_xdg_state).args([
             "-u",
@@ -96,7 +99,30 @@ pub(crate) fn ensure_installed(context: &Context, sandbox_name: &str) -> Result<
             &script,
         ]),
         "installing the Orca remote server",
-    )
+    )?;
+    installed(context, sandbox_name)?
+        .then_some(())
+        .ok_or_else(|| {
+            format!("Orca {VERSION} installation completed without its expected launcher")
+        })
+}
+
+pub(crate) fn installed(context: &Context, sandbox_name: &str) -> Result<bool, String> {
+    let app_run = format!("/opt/sbxr-orca/{VERSION}/squashfs-root/AppRun");
+    let status = sbx::exec_command(context.preserve_xdg_state)
+        .arg(sandbox_name)
+        .args([
+            "--",
+            "test",
+            "-x",
+            &app_run,
+            "-a",
+            "-x",
+            "/usr/local/bin/sbxr-orca-server",
+        ])
+        .status()
+        .map_err(|error| format!("could not inspect the Orca installation: {error}"))?;
+    Ok(status.success())
 }
 
 fn installation_script() -> String {

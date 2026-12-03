@@ -137,6 +137,9 @@ impl RocksDbHost {
 
 pub(crate) struct Project {
     pub(crate) path: PathBuf,
+    pub(crate) profile_name: String,
+    pub(crate) legacy_profile_names: Vec<String>,
+    pub(crate) environment_name_overridden: bool,
     pub(crate) name: String,
     pub(crate) review_name: String,
     pub(crate) isolated_name: String,
@@ -162,9 +165,11 @@ impl Project {
         }
         let base = sandbox_component(path.file_name().unwrap_or_else(|| OsStr::new("project")));
         #[cfg(unix)]
-        let mut identity = path.as_os_str().as_bytes().to_vec();
+        let path_identity = path.as_os_str().as_bytes().to_vec();
         #[cfg(not(unix))]
-        let mut identity = path.to_string_lossy().as_bytes().to_vec();
+        let path_identity = path.to_string_lossy().as_bytes().to_vec();
+        let path_hash = sha256::hex_prefix(&path_identity, 4);
+        let mut identity = path_identity;
         if let Some(rocksdb) = rocksdb {
             identity.push(0);
             #[cfg(unix)]
@@ -179,19 +184,49 @@ impl Project {
             .ok()
             .map(|value| validate_sandbox_name(&value).map(str::to_owned))
             .transpose()?;
+        let environment_name_overridden = overridden.is_some();
         let name = overridden.clone().unwrap_or(generated);
         let isolated_name = overridden
             .unwrap_or_else(|| format!("rust-isolated-{}{feature}-{base}-{hash}", preset.slug()));
+        let mut legacy_profile_names = vec![
+            format!("rust-multi{feature}-{base}-{hash}"),
+            format!("rust-codex{feature}-{base}-{hash}"),
+            format!("rust-claude{feature}-{base}-{hash}"),
+        ];
+        if !legacy_profile_names.contains(&name) {
+            legacy_profile_names.push(name.clone());
+        }
         Ok(Self {
             review_name: format!("rust-review{feature}-{base}-{hash}"),
+            profile_name: format!("project-{base}-{path_hash}"),
+            legacy_profile_names,
+            environment_name_overridden,
             isolated_name,
             path,
             name,
         })
     }
+
+    pub(crate) fn apply_sandbox_name(
+        &mut self,
+        value: Option<&str>,
+        explicit_cli_name: bool,
+    ) -> Result<(), String> {
+        if self.environment_name_overridden && !explicit_cli_name {
+            return Ok(());
+        }
+        let Some(value) = value else {
+            return Ok(());
+        };
+        let value = validate_sandbox_name(value)?.to_owned();
+        self.name.clone_from(&value);
+        self.isolated_name = value;
+        self.environment_name_overridden = false;
+        Ok(())
+    }
 }
 
-fn validate_sandbox_name(value: &str) -> Result<&str, String> {
+pub(crate) fn validate_sandbox_name(value: &str) -> Result<&str, String> {
     let valid = !value.is_empty()
         && value.len() <= 128
         && value
@@ -204,7 +239,7 @@ fn validate_sandbox_name(value: &str) -> Result<&str, String> {
     if valid {
         Ok(value)
     } else {
-        Err("SBXR_NAME must be 1-128 ASCII letters, digits, dots, dashes, or underscores and must start with a letter or digit".to_owned())
+        Err("sandbox name must be 1-128 ASCII letters, digits, dots, dashes, or underscores and must start with a letter or digit".to_owned())
     }
 }
 
@@ -283,5 +318,30 @@ mod tests {
                 "accepted {invalid}"
             );
         }
+    }
+
+    #[test]
+    fn applies_a_saved_name_without_changing_the_profile_identity() {
+        let root =
+            std::env::temp_dir().join(format!("sbxr-project-name-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut project = Project::resolve(&root, Preset::MultiAgent, None).unwrap();
+        let profile_name = project.profile_name.clone();
+        project
+            .apply_sandbox_name(Some("cargo-wrapper"), false)
+            .unwrap();
+        assert_eq!(project.name, "cargo-wrapper");
+        assert_eq!(project.isolated_name, "cargo-wrapper");
+        assert_eq!(project.profile_name, profile_name);
+
+        project.environment_name_overridden = true;
+        project.name = "temporary-name".to_owned();
+        project
+            .apply_sandbox_name(Some("cargo-wrapper"), false)
+            .unwrap();
+        assert_eq!(project.name, "temporary-name");
+        project.apply_sandbox_name(Some("cli-name"), true).unwrap();
+        assert_eq!(project.name, "cli-name");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

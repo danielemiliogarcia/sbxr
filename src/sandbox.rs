@@ -118,6 +118,38 @@ fn sandbox_exists(context: &Context, wanted: &str) -> Result<bool, String> {
     Ok(sbx::sandbox_state(&output.stdout, wanted)?.is_some())
 }
 
+/// Returns true only when the selected development sandbox is already running
+/// with the exact current environment contract. This lets commands such as
+/// `sbxr orca` avoid an unchanged Docker environment plan while preserving the
+/// same fail-closed contract check used by normal reconciliation.
+pub(crate) fn running_dev_contract_matches(
+    context: &Context,
+    project: &Project,
+    preset: Preset,
+    rocksdb: Option<&RocksDbHost>,
+    profile: &Profile,
+) -> Result<bool, String> {
+    process::require("sbx")?;
+    validate_kits(context)?;
+    sbx::require_minimum_version(context.preserve_xdg_state)?;
+    let name = sandbox_name(project, profile);
+    let inventory = sbx::list_json(context.preserve_xdg_state)?;
+    let Some(state) = sbx::sandbox_state(&inventory.stdout, name)? else {
+        return Ok(false);
+    };
+    if !state.eq_ignore_ascii_case("running") {
+        return Ok(false);
+    }
+    let kind = match profile.workspace {
+        WorkspaceMode::Shared => envfile::Kind::Development(preset),
+        WorkspaceMode::Isolated => envfile::Kind::Isolated(preset),
+    };
+    let definition = envfile::materialize(context, project, kind, rocksdb, profile)?;
+    definition.verify_existing(context.preserve_xdg_state)?;
+    Ok(network_profile_applied(context, name, profile.network)?
+        && paseo_relay_profile_applied(context, name, profile.paseo_relay)?)
+}
+
 pub(crate) fn sandbox_name<'a>(project: &'a Project, profile: &Profile) -> &'a str {
     match profile.workspace {
         WorkspaceMode::Shared => &project.name,
@@ -249,9 +281,6 @@ pub(crate) fn ensure_dev(
     if profile.github_proxy {
         github_proxy::ensure(context, name)?;
     }
-    if profile.orca {
-        orca::ensure_installed(context, name)?;
-    }
     let mut state = sync::bootstrap_state(name, context.preserve_xdg_state)?;
     if force_sync {
         state = sync::BootstrapState::default();
@@ -294,6 +323,11 @@ pub(crate) fn ensure_dev(
     harden_credential_permissions(context, name)?;
     if profile.browser {
         browser::configure(context, name, preset)?;
+    }
+    // Install default Orca before applying a restricted/offline runtime policy,
+    // so a fresh sandbox has the integration ready without a later download.
+    if profile.orca {
+        orca::ensure_installed(context, name)?;
     }
     apply_network_profile(context, name, profile.network)?;
     configure_paseo_relay(context, name, profile.paseo_relay, force_sync)?;
@@ -486,6 +520,23 @@ pub(crate) fn paseo_relay_policy_enabled(
         "inspecting the sandbox Paseo relay policy",
     )?;
     policy_has_resource(&output.stdout, sandbox_name, "relay.paseo.sh:443")
+}
+
+fn paseo_relay_profile_applied(
+    context: &Context,
+    sandbox_name: &str,
+    enabled: bool,
+) -> Result<bool, String> {
+    const MARKER: &str = "/home/agent/.local/state/sbxr/paseo-relay-v1";
+    let wanted: &[u8] = if enabled { b"enabled" } else { b"disabled" };
+    let marker_matches = sbx::read_file(context.preserve_xdg_state, sandbox_name, MARKER)?
+        .as_deref()
+        .map(|value| value.trim_ascii())
+        == Some(wanted);
+    if !marker_matches {
+        return Ok(false);
+    }
+    Ok(paseo_relay_policy_enabled(context, sandbox_name)? == enabled)
 }
 
 fn ensure_project_toolchain(
@@ -782,7 +833,13 @@ pub(crate) fn ensure_review(
         return Err("review mode requires a Git working tree".to_owned());
     }
 
-    let profile = Profile::default();
+    // Review sandboxes intentionally omit development integrations, even when
+    // they are enabled by the normal project-profile defaults.
+    let profile = Profile {
+        sandbox_name: None,
+        orca: false,
+        ..Profile::default()
+    };
     let definition =
         envfile::materialize(context, project, envfile::Kind::Review, rocksdb, &profile)?;
     if sandbox_exists(context, &project.review_name)? {

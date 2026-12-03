@@ -42,6 +42,7 @@ pub(crate) struct Definition {
     kind: Kind,
     rocksdb_prefix: Option<PathBuf>,
     name_overridden: bool,
+    profile_name_overridden: bool,
 }
 
 pub(crate) struct Inspection {
@@ -178,12 +179,16 @@ impl Definition {
         match self.kind {
             Kind::Development(preset) | Kind::Isolated(preset) => {
                 let mut prefix = String::new();
-                if self.name_overridden {
+                if self.name_overridden && !self.profile_name_overridden {
                     prefix.push_str("SBXR_NAME=");
                     prefix.push_str(&shell_quote_str(&self.sandbox_name));
                     prefix.push(' ');
                 }
                 let mut options = format!("--preset {}", preset.name());
+                if self.profile_name_overridden {
+                    options.push_str(" --name ");
+                    options.push_str(&shell_quote_str(&self.sandbox_name));
+                }
                 if let Some(rocksdb) = &self.rocksdb_prefix {
                     options.push_str(" --rocksdb-host=");
                     options.push_str(&shell_display(rocksdb));
@@ -585,6 +590,8 @@ pub(crate) fn materialize(
         kind,
         rocksdb_prefix: rocksdb.map(|rocksdb| rocksdb.prefix.clone()),
         name_overridden: std::env::var_os("SBXR_NAME").is_some(),
+        profile_name_overridden: profile.sandbox_name.is_some()
+            && !project.environment_name_overridden,
     };
     definition.write_desired_host_record()?;
     Ok(definition)
@@ -1274,6 +1281,9 @@ mod tests {
         };
         let project = Project {
             path: PathBuf::from("/work/project with spaces"),
+            profile_name: "rust-multi-project".to_owned(),
+            legacy_profile_names: Vec::new(),
+            environment_name_overridden: false,
             name: "rust-multi-project".to_owned(),
             review_name: "rust-review-project".to_owned(),
             isolated_name: "rust-isolated-project".to_owned(),
@@ -1305,6 +1315,8 @@ mod tests {
         assert!(development.contains("- platform.claude.com"));
         assert!(development.contains("- api.anthropic.com"));
         assert!(development.contains("\"/work/project with spaces\""));
+        assert!(development.contains("/trusted/kits/orca-server"));
+        assert!(development.contains("ports:\n  - sandbox: 6768\n    hostIP: 127.0.0.1"));
 
         let review = render(&context, &project, Kind::Review, None, &profile).unwrap();
         assert!(review.contains("agent: \"shell\""));
@@ -1313,21 +1325,22 @@ mod tests {
         assert!(!review.contains("node-runtime"));
         assert!(!review.contains("github-ssh"));
         assert!(!review.contains("claude-cli"));
+        assert!(!review.contains("orca-server"));
         assert!(!review.contains("bindings:"));
         assert!(review.contains("sandboxOptions:\n  skills: off"));
 
-        let mut orca_profile = profile.clone();
-        orca_profile.orca = true;
-        let orca = render(
+        let mut no_orca_profile = profile.clone();
+        no_orca_profile.orca = false;
+        let no_orca = render(
             &context,
             &project,
             Kind::Development(Preset::MultiAgent),
             None,
-            &orca_profile,
+            &no_orca_profile,
         )
         .unwrap();
-        assert!(orca.contains("ports:\n  - sandbox: 6768\n    hostIP: 127.0.0.1"));
-        assert!(!orca.contains("  - host:"));
+        assert!(!no_orca.contains("/trusted/kits/orca-server"));
+        assert!(!no_orca.contains("ports:"));
 
         let codex = render(
             &context,
@@ -1366,6 +1379,7 @@ mod tests {
             kind: Kind::Development(Preset::Codex),
             rocksdb_prefix: Some(PathBuf::from("/opt/rocks db")),
             name_overridden: true,
+            profile_name_overridden: false,
         };
         let message = definition.recreate_message();
         assert!(message.contains("SBXR_NAME='custom-name'"));
@@ -1373,6 +1387,14 @@ mod tests {
         assert!(message.contains("--rocksdb-host='/opt/rocks db'"));
         assert!(message.contains("rm '/work/project name'"));
         assert!(message.contains("new '/work/project name'"));
+
+        let profile_definition = Definition {
+            profile_name_overridden: true,
+            ..definition
+        };
+        let message = profile_definition.recreate_message();
+        assert!(!message.contains("SBXR_NAME="));
+        assert!(message.contains("--name 'custom-name'"));
     }
 
     #[test]
@@ -1391,6 +1413,7 @@ mod tests {
             "github-ssh",
             "github-proxy",
             "paseo-cli",
+            "orca-server",
             "vscode-remote",
         ] {
             let directory = root.join("kits").join(kit);
@@ -1467,6 +1490,7 @@ mod tests {
             kind: Kind::Development(Preset::Codex),
             rocksdb_prefix: None,
             name_overridden: false,
+            profile_name_overridden: false,
         };
         definition.write_desired_host_record().unwrap();
         let desired = definition.read_host_record().unwrap().unwrap();
@@ -1512,6 +1536,9 @@ mod tests {
         };
         let project = Project {
             path: workspace,
+            profile_name: "sandbox".to_owned(),
+            legacy_profile_names: Vec::new(),
+            environment_name_overridden: false,
             name: "sandbox".to_owned(),
             review_name: "review".to_owned(),
             isolated_name: "isolated".to_owned(),
@@ -1549,6 +1576,7 @@ mod tests {
             "github-ssh",
             "github-proxy",
             "paseo-cli",
+            "orca-server",
             "vscode-remote",
         ] {
             let directory = root.join("kits").join(kit);
@@ -1562,6 +1590,9 @@ mod tests {
         };
         let project = Project {
             path: workspace,
+            profile_name: "sandbox".to_owned(),
+            legacy_profile_names: Vec::new(),
+            environment_name_overridden: false,
             name: "sandbox".to_owned(),
             review_name: "review".to_owned(),
             isolated_name: "isolated".to_owned(),
@@ -1611,6 +1642,9 @@ mod tests {
         };
         let project = Project {
             path: workspace,
+            profile_name: "sandbox".to_owned(),
+            legacy_profile_names: Vec::new(),
+            environment_name_overridden: false,
             name: "sandbox".to_owned(),
             review_name: "review".to_owned(),
             isolated_name: "isolated".to_owned(),
@@ -1648,6 +1682,7 @@ mod tests {
             "github-ssh",
             "github-proxy",
             "paseo-cli",
+            "orca-server",
             "vscode-remote",
         ] {
             let directory = root.join("kits").join(kit);
@@ -1661,6 +1696,9 @@ mod tests {
         };
         let project = Project {
             path: workspace,
+            profile_name: "sandbox".to_owned(),
+            legacy_profile_names: Vec::new(),
+            environment_name_overridden: false,
             name: "sandbox".to_owned(),
             review_name: "review".to_owned(),
             isolated_name: "isolated".to_owned(),

@@ -52,6 +52,10 @@ cd ~/code/my-rust-project
 sbxr new .
 ```
 
+The first launch saves the resolved defaults as a protected profile for that
+exact canonical directory. Later commands reuse it; `-y` may be added for an
+unattended plan approval without changing those project settings.
+
 `setup` explains how to install any missing system prerequisite and can be
 rerun safely. An existing Rust project directory works in place of the empty
 directory above; an empty directory is initialized with Cargo automatically.
@@ -77,6 +81,8 @@ The default `rust-multi-agent` preset combines:
 - pinned Pi, connected to the Docker-managed Codex and Claude OAuth proxies;
 - the pinned Paseo CLI and a loopback-only Paseo daemon that host Paseo clients
   reach over the sandbox SSH transport;
+- the checksum-pinned Orca Server, installed during initial bootstrap and
+  exposed to Orca Desktop through a dynamically allocated host-loopback port;
 - checksum-pinned Node.js 22.23.4 plus committed npm lockfiles for Pi and
   Paseo (and the optional browser); installation uses `npm ci
   --ignore-scripts` so runtime and transitive package resolution cannot drift
@@ -111,7 +117,7 @@ orchestration.
 - [Commands and CLI options](README-EXTENDED.md#commands)
 - [Git inside or outside the sandbox](README-EXTENDED.md#git-inside-or-outside-the-sandbox)
 - [Driving sandbox agents with Paseo](README-EXTENDED.md#driving-sandbox-agents-with-paseo)
-- [Optional browser and Orca integrations](README-EXTENDED.md#optional-browser-and-orca-integrations)
+- [Browser and Orca integrations](README-EXTENDED.md#browser-and-orca-integrations)
 - [Why sbxr?](README-EXTENDED.md#why-sbxr-from-project-folder-to-agent-ready-rust-ide)
 - [Why a microVM instead of a container?](README-EXTENDED.md#why-a-microvm-instead-of-a-container)
 - [Installation and bootstrap security](README-EXTENDED.md#installation-and-bootstrap-security)

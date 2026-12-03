@@ -9,7 +9,7 @@ over equivalent environment variables.
 | Variable | Accepted value | Default and behavior |
 |---|---|---|
 | `SBXR_PRESET` | `rust-multi-agent`, `rust-codex`, or `rust-claude` | `rust-multi-agent`; overridden by `--preset` |
-| `SBXR_NAME` | Sandbox name | Deterministic name derived from preset, project path, and optional RocksDB prefix |
+| `SBXR_NAME` | Sandbox name | Temporary override for the saved `--name` or deterministic project name |
 | `SBXR_ROOT` | Directory path | Root for materialized embedded kits; see platform defaults below |
 | `SBXR_KIT_ROOT` | Directory path | Uses external kit directories instead of materializing the embedded kits |
 | `SBXR_STATE_ROOT` | Directory path | Protected host root for generated `.sbxenv.yaml` and contract metadata; see platform defaults below |
@@ -39,7 +39,20 @@ The equivalent CLI option wins over the environment:
 SBXR_PRESET=rust-claude sbxr --preset rust-codex new .
 ```
 
-`SBXR_NAME` bypasses project-specific name generation. Reusing one override
+Use `--name cargo-wrapper` once to save a protected project-specific name;
+later commands from that project reuse it automatically. The name selects the
+sandbox, while `--preset` still selects its agent/tool composition:
+
+```bash
+sbxr --name cargo-wrapper new -y /home/emi/tmp/cargo-wrapper
+sbxr name /home/emi/tmp/cargo-wrapper
+```
+
+Changing a saved name selects a different sandbox; it does not rename or
+delete the previous VM.
+
+`SBXR_NAME` bypasses both the saved name and project-specific name generation
+for that invocation. Reusing one override
 across unrelated projects can unintentionally select the same sandbox, so it
 is primarily a debugging and automation option. It must be 1–128 ASCII
 letters, digits, dots, dashes, or underscores, beginning with a letter or
@@ -115,7 +128,7 @@ sbxr --config /trusted/team-profile.json up -y .
 
 `--wizzard` is retained as a spelling alias for `--wizard`. Direct flags and
 the wizard save a validated version-1 JSON file below
-`$SBXR_STATE_ROOT/profiles`. Allowed settings are `workspace`, `network`,
+`$SBXR_STATE_ROOT/profiles`. Allowed settings are `sandboxName`, `workspace`, `network`,
 `githubProxy: true`, `integrations.browser`, `integrations.orca`,
 `integrations.ghcr`, `integrations.paseoRelay`, and
 `resources.memory/cpus/rootDisk/dockerDisk`, plus `shell.profile`,
@@ -124,6 +137,19 @@ the wizard save a validated version-1 JSON file below
 malformed types, unsafe sizes, excessive CPU/memory, and unsafe disk budgets
 are rejected. External `--config` files are parsed with the same schema and
 copied into protected state; profiles must never contain credentials.
+
+The first command that creates or reconciles a development sandbox also saves
+the fully resolved defaults when that canonical directory has no profile yet.
+`-y` affects plan approval only; it does not select or replace a profile. The
+profile identity is derived from the canonical directory independently of the
+agent preset, so changing between `rust-multi-agent`, `rust-codex`, and
+`rust-claude` retains the same project settings. Directories with the same
+basename at different canonical paths receive different profiles.
+
+For a new project without a saved profile, `integrations.orca` defaults to
+`true`; initial sandbox bootstrap installs the checksum-pinned guest package
+and prepares its kit and loopback port. `--no-orca` saves an explicit opt-out.
+The other optional integrations remain disabled by default.
 
 The shell object defaults to:
 

@@ -58,10 +58,11 @@ system libraries and Chromium are installed by explicit reviewed commands.
 
 The GitHub proxy bootstrap downloads GitHub CLI 2.102.0 and verifies the
 published archive with architecture-specific SHA-256 values before installing
-only `gh`. The optional Orca bootstrap downloads release 1.4.247's x64 or arm64
-AppImage and verifies the release manifest SHA-512 before extraction. Its
-headless launcher uses the guest distribution's Xvfb and `xauth`; an existing
-AppImage is reused when those prerequisites need repair. Neither artifact is
+only `gh`. The default initial Orca bootstrap downloads release 1.4.247's x64
+or arm64 AppImage and verifies the release manifest SHA-512 before extraction.
+Its headless launcher uses the guest distribution's Xvfb and `xauth`; an
+existing AppImage is detected before the installer runs and is reused when
+those prerequisites need repair. Neither artifact is
 executed on the host: both are downloaded and verified inside the microVM.
 Versions, URLs, checksums, and installation logic are environment contract
 inputs.

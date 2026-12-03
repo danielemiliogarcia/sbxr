@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(ledger.entries["runtime"].status, Status::Pending);
         assert_eq!(ledger.entries["github"].status, Status::Pending);
         assert_eq!(ledger.entries["browser"].status, Status::Skipped);
-        assert_eq!(ledger.entries["orca"].status, Status::Skipped);
+        assert_eq!(ledger.entries["orca"].status, Status::Pending);
         assert_eq!(ledger.entries["runtime"].checked_at, None);
 
         std::fs::remove_dir_all(root).unwrap();

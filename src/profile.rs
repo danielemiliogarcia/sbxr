@@ -279,6 +279,7 @@ pub(crate) struct Resources {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Profile {
+    pub(crate) sandbox_name: Option<String>,
     pub(crate) workspace: WorkspaceMode,
     pub(crate) network: NetworkProfile,
     pub(crate) browser: bool,
@@ -293,10 +294,11 @@ pub(crate) struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            sandbox_name: None,
             workspace: WorkspaceMode::Shared,
             network: NetworkProfile::Development,
             browser: false,
-            orca: false,
+            orca: true,
             ghcr: false,
             paseo_relay: false,
             github_proxy: true,
@@ -309,6 +311,7 @@ impl Default for Profile {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Overrides {
     pub(crate) config: Option<PathBuf>,
+    pub(crate) sandbox_name: Option<String>,
     pub(crate) wizard: bool,
     pub(crate) memory: Option<String>,
     pub(crate) cpus: Option<u32>,
@@ -331,6 +334,7 @@ pub(crate) struct Overrides {
 impl Overrides {
     pub(crate) fn has_explicit_values(&self) -> bool {
         self.config.is_some()
+            || self.sandbox_name.is_some()
             || self.memory.is_some()
             || self.cpus.is_some()
             || self.root_disk.is_some()
@@ -366,6 +370,41 @@ pub(crate) fn resolve(
         save(context, project, &profile)?;
     }
     Ok(profile)
+}
+
+/// Persist the fully resolved defaults the first time a directory is used to
+/// create or reconcile a development sandbox. Profiles are keyed by canonical
+/// directory identity, independently of the selected agent preset.
+pub(crate) fn persist_if_missing(
+    context: &Context,
+    project: &Project,
+    profile: &Profile,
+) -> Result<(), String> {
+    let directory = context.state_root.join("profiles");
+    secure_directory(&context.state_root)?;
+    secure_directory(&directory)?;
+    let destination = path(context, project);
+    reject_symlink(&destination)?;
+    let bytes = serde_json::to_vec_pretty(&to_json(profile))
+        .map_err(|error| format!("could not serialize profile: {error}"))?;
+    if atomic_create(&destination, &bytes)? {
+        println!("saved protected project profile: {}", destination.display());
+        return Ok(());
+    }
+    let existing = read_profile_path(&destination)?.ok_or_else(|| {
+        format!(
+            "project profile appeared but could not be read: {}",
+            destination.display()
+        )
+    })?;
+    if existing == *profile {
+        Ok(())
+    } else {
+        Err(format!(
+            "project profile changed while this command was starting: {}; retry so the saved settings are used",
+            destination.display()
+        ))
+    }
 }
 
 pub(crate) fn run_wizard(
@@ -440,6 +479,7 @@ pub(crate) fn run_wizard(
     };
 
     let profile = Profile {
+        sandbox_name: current.sandbox_name.clone(),
         workspace: WorkspaceMode::parse(&workspace)?,
         network: NetworkProfile::parse(&network)?,
         browser,
@@ -486,6 +526,9 @@ pub(crate) fn contract_bytes(profile: &Profile) -> Result<Vec<u8>, String> {
 }
 
 fn apply_overrides(profile: &mut Profile, overrides: &Overrides) {
+    if let Some(value) = &overrides.sandbox_name {
+        profile.sandbox_name = Some(value.clone());
+    }
     if let Some(value) = &overrides.memory {
         profile.resources.memory = Some(value.clone());
     }
@@ -550,19 +593,48 @@ fn path(context: &Context, project: &Project) -> PathBuf {
     context
         .state_root
         .join("profiles")
-        .join(format!("{}.json", project.name))
+        .join(format!("{}.json", project.profile_name))
 }
 
 fn read_saved(context: &Context, project: &Project) -> Result<Option<Profile>, String> {
-    let path = path(context, project);
     for directory in [&context.state_root, &context.state_root.join("profiles")] {
         if directory.exists() {
             inspect_protected_directory(directory)?;
         }
     }
-    inspect_protected_file(&path)?;
-    match fs::read(&path) {
-        Ok(bytes) => parse_json(&bytes, &path).map(Some),
+    let current = path(context, project);
+    if let Some(profile) = read_profile_path(&current)? {
+        return Ok(Some(profile));
+    }
+
+    let mut selected: Option<(Profile, PathBuf)> = None;
+    for legacy_name in &project.legacy_profile_names {
+        let legacy = context
+            .state_root
+            .join("profiles")
+            .join(format!("{legacy_name}.json"));
+        let Some(profile) = read_profile_path(&legacy)? else {
+            continue;
+        };
+        match &selected {
+            None => selected = Some((profile, legacy)),
+            Some((existing, _)) if existing == &profile => {}
+            Some((_, existing_path)) => {
+                return Err(format!(
+                    "conflicting legacy profiles exist for the same project directory: {} and {}; select the intended settings explicitly",
+                    existing_path.display(),
+                    legacy.display()
+                ));
+            }
+        }
+    }
+    Ok(selected.map(|(profile, _)| profile))
+}
+
+fn read_profile_path(path: &Path) -> Result<Option<Profile>, String> {
+    inspect_protected_file(path)?;
+    match fs::read(path) {
+        Ok(bytes) => parse_json(&bytes, path).map(Some),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("could not read {}: {error}", path.display())),
     }
@@ -626,6 +698,7 @@ fn parse_json(bytes: &[u8], path: &Path) -> Result<Profile, String> {
         object,
         &[
             "version",
+            "sandboxName",
             "workspace",
             "network",
             "githubProxy",
@@ -638,6 +711,13 @@ fn parse_json(bytes: &[u8], path: &Path) -> Result<Profile, String> {
     if object.get("version").and_then(Value::as_u64) != Some(1) {
         return Err(format!("profile {} must have version 1", path.display()));
     }
+    let sandbox_name = match object.get("sandboxName") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => {
+            Some(crate::environment::validate_sandbox_name(value)?.to_owned())
+        }
+        Some(_) => return Err("sandboxName must be a string or null".to_owned()),
+    };
     let workspace = match object.get("workspace") {
         None => WorkspaceMode::Shared,
         Some(Value::String(value)) => WorkspaceMode::parse(value)?,
@@ -710,10 +790,11 @@ fn parse_json(bytes: &[u8], path: &Path) -> Result<Profile, String> {
     let bin_dirs = home_path_array(&shell, "binDirs")?;
 
     Ok(Profile {
+        sandbox_name,
         workspace,
         network,
         browser: bool_value(&integrations, "browser")?,
-        orca: bool_value(&integrations, "orca")?,
+        orca: bool_value_default(&integrations, "orca", true)?,
         ghcr: bool_value(&integrations, "ghcr")?,
         paseo_relay: bool_value(&integrations, "paseoRelay")?,
         github_proxy,
@@ -760,8 +841,16 @@ fn reject_unknown(
 }
 
 fn bool_value(object: &Map<String, Value>, key: &str) -> Result<bool, String> {
+    bool_value_default(object, key, false)
+}
+
+fn bool_value_default(
+    object: &Map<String, Value>,
+    key: &str,
+    default: bool,
+) -> Result<bool, String> {
     match object.get(key) {
-        None => Ok(false),
+        None => Ok(default),
         Some(Value::Bool(value)) => Ok(*value),
         Some(_) => Err(format!("{key} must be true or false")),
     }
@@ -960,6 +1049,7 @@ fn paths_overlap(selected: &Path, protected: &Path) -> bool {
 fn to_json(profile: &Profile) -> Value {
     json!({
         "version": 1,
+        "sandboxName": profile.sandbox_name,
         "workspace": profile.workspace.name(),
         "network": profile.network.name(),
         "githubProxy": profile.github_proxy,
@@ -1023,6 +1113,9 @@ fn save(context: &Context, project: &Project, profile: &Profile) -> Result<(), S
 }
 
 pub(crate) fn validate(profile: &Profile, state_root: &Path) -> Result<(), String> {
+    if let Some(name) = &profile.sandbox_name {
+        crate::environment::validate_sandbox_name(name)?;
+    }
     if profile.paseo_relay && profile.network == NetworkProfile::Offline {
         return Err(
             "Paseo relay requires outbound relay.paseo.sh access and cannot be combined with the offline network profile"
@@ -1378,15 +1471,146 @@ fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
     result
 }
 
+/// Atomically creates a protected profile without replacing one another sbxr
+/// process may have selected concurrently. Returns false when the destination
+/// already exists.
+fn atomic_create(path: &Path, contents: &[u8]) -> Result<bool, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("protected profile path has no parent: {}", path.display()))?;
+    let sequence = TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temporary = parent.join(format!(".profile-{}-{sequence}.new", std::process::id()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
+        .open(&temporary)
+        .map_err(|error| format!("could not create {}: {error}", temporary.display()))?;
+    let written = file
+        .write_all(contents)
+        .and_then(|()| file.write_all(b"\n"))
+        .and_then(|()| file.sync_all())
+        .map_err(|error| format!("could not write {}: {error}", temporary.display()));
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    let linked = match fs::hard_link(&temporary, path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(format!(
+            "could not create protected profile {}: {error}",
+            path.display()
+        )),
+    };
+    let cleanup = fs::remove_file(&temporary)
+        .map_err(|error| format!("could not remove {}: {error}", temporary.display()));
+    match (linked, cleanup) {
+        (Ok(created), Ok(())) => Ok(created),
+        (Err(error), _) | (Ok(_), Err(error)) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_use_persists_defaults_by_directory_not_preset() {
+        let root = std::env::temp_dir().join(format!(
+            "sbxr-default-profile-test-{}-{}",
+            std::process::id(),
+            TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let project_dir = root.join("same-project");
+        fs::create_dir_all(&project_dir).unwrap();
+        let context = Context {
+            kit_root: root.join("kits"),
+            state_root: root.join("state"),
+            preserve_xdg_state: false,
+        };
+        let multi = Project::resolve(&project_dir, crate::cli::Preset::MultiAgent, None).unwrap();
+        let codex = Project::resolve(&project_dir, crate::cli::Preset::Codex, None).unwrap();
+        assert_eq!(multi.profile_name, codex.profile_name);
+        assert!(read_saved(&context, &multi).unwrap().is_none());
+
+        let defaults = Profile::default();
+        persist_if_missing(&context, &multi, &defaults).unwrap();
+        assert_eq!(
+            read_saved(&context, &codex).unwrap(),
+            Some(defaults.clone())
+        );
+
+        let mut conflicting = defaults.clone();
+        conflicting.browser = true;
+        assert!(persist_if_missing(&context, &codex, &conflicting).is_err());
+        assert_eq!(read_saved(&context, &multi).unwrap(), Some(defaults));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_preset_profile_is_reused_and_migrated_to_directory_identity() {
+        let root = std::env::temp_dir().join(format!(
+            "sbxr-legacy-profile-test-{}-{}",
+            std::process::id(),
+            TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let project_dir = root.join("project");
+        fs::create_dir_all(&project_dir).unwrap();
+        let context = Context {
+            kit_root: root.join("kits"),
+            state_root: root.join("state"),
+            preserve_xdg_state: false,
+        };
+        let project = Project::resolve(&project_dir, crate::cli::Preset::MultiAgent, None).unwrap();
+        secure_directory(&context.state_root).unwrap();
+        let profiles = context.state_root.join("profiles");
+        secure_directory(&profiles).unwrap();
+
+        let legacy_profile = Profile {
+            browser: true,
+            ..Profile::default()
+        };
+        let legacy_path = profiles.join(format!("{}.json", project.legacy_profile_names[0]));
+        let contents = serde_json::to_vec_pretty(&to_json(&legacy_profile)).unwrap();
+        atomic_write(&legacy_path, &contents).unwrap();
+
+        assert_eq!(
+            read_saved(&context, &project).unwrap(),
+            Some(legacy_profile.clone())
+        );
+        persist_if_missing(&context, &project, &legacy_profile).unwrap();
+        assert!(path(&context, &project).is_file());
+        assert_eq!(
+            read_saved(&context, &project).unwrap(),
+            Some(legacy_profile)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn default_profile_includes_orca_and_explicit_opt_out_disables_it() {
+        let mut profile = Profile::default();
+        assert!(profile.orca);
+
+        apply_overrides(
+            &mut profile,
+            &Overrides {
+                orca: Some(false),
+                ..Overrides::default()
+            },
+        );
+        assert!(!profile.orca);
+    }
 
     #[test]
     fn rejects_unknown_and_secret_profile_keys() {
         let path = Path::new("profile.json");
         assert!(parse_json(br#"{"version":1,"unknown":true}"#, path).is_err());
         assert!(parse_json(br#"{"version":1,"apiToken":"x"}"#, path).is_err());
+        assert!(parse_json(br#"{"version":1}"#, path).unwrap().orca);
     }
 
     #[test]
@@ -1394,6 +1618,7 @@ mod tests {
         let profile = parse_json(
             br#"{
               "version": 1,
+              "sandboxName": "cargo-wrapper",
               "workspace": "isolated",
               "network": "restricted",
               "githubProxy": true,
@@ -1409,6 +1634,7 @@ mod tests {
             Path::new("profile.json"),
         )
         .unwrap();
+        assert_eq!(profile.sandbox_name.as_deref(), Some("cargo-wrapper"));
         assert_eq!(profile.workspace, WorkspaceMode::Isolated);
         assert_eq!(profile.network, NetworkProfile::Restricted);
         assert_eq!(profile.resources.memory.as_deref(), Some("8g"));
