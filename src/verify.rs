@@ -1,7 +1,7 @@
 use crate::cli::Preset;
 use crate::environment::{Context, Project, RocksDbHost};
 use crate::profile::Profile;
-use crate::{auth, envfile, git_trust, health, process, sandbox, sbx};
+use crate::{auth, envfile, git_trust, health, orca, process, sandbox, sbx};
 use serde_json::Value;
 use std::process::Stdio;
 
@@ -463,12 +463,21 @@ pub(crate) fn run(
         )?;
     }
     if profile.orca {
-        checked(
-            &mut ledger,
-            "orca",
-            "pinned server and launcher installed",
-            verify_orca(context, name),
-        )?;
+        if orca::installed(context, name)? {
+            checked(
+                &mut ledger,
+                "orca",
+                "pinned server and launcher installed",
+                verify_orca(context, name),
+            )?;
+        } else {
+            ledger.mark(
+                "orca",
+                health::Status::NeedsAttention,
+                "default installation is missing; run sbxr repair",
+            )?;
+            return Err("default Orca installation is missing; run `sbxr repair`".to_owned());
+        }
     }
     if verify_forwarded_agent(context, name)? {
         ledger.mark(

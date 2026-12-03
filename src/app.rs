@@ -55,8 +55,12 @@ pub(crate) fn run() -> Result<i32, String> {
         let mut healthy = host::doctor(&context, cli.preset, rocksdb.as_ref());
         if let Some(path) = path {
             verify::report_host_versions(cli.preset);
-            let project = Project::resolve(path, cli.preset, rocksdb.as_ref())?;
+            let mut project = Project::resolve(path, cli.preset, rocksdb.as_ref())?;
             let selected = profile::resolve(&context, &project, &cli.profile)?;
+            project.apply_sandbox_name(
+                selected.sandbox_name.as_deref(),
+                cli.profile.sandbox_name.is_some(),
+            )?;
             let inventory = sbx::list_json(context.preserve_xdg_state)?;
             let name = sandbox::sandbox_name(&project, &selected);
             if sbx::sandbox_state(&inventory.stdout, name)?.is_some() {
@@ -79,7 +83,7 @@ pub(crate) fn run() -> Result<i32, String> {
     }
 
     let requested = cli.action.path().unwrap_or_else(|| Path::new("."));
-    let project = Project::resolve(requested, cli.preset, rocksdb.as_ref())?;
+    let mut project = Project::resolve(requested, cli.preset, rocksdb.as_ref())?;
     match &cli.action {
         Action::Isolated(_) => cli.profile.workspace = Some(WorkspaceMode::Isolated),
         Action::Wizard(_) => cli.profile.wizard = true,
@@ -90,6 +94,13 @@ pub(crate) fn run() -> Result<i32, String> {
     if cli.profile.wizard {
         selected = profile::run_wizard(&context, &project, &selected)?;
     }
+    if action_ensures_sandbox(&cli.action) {
+        profile::persist_if_missing(&context, &project, &selected)?;
+    }
+    project.apply_sandbox_name(
+        selected.sandbox_name.as_deref(),
+        cli.profile.sandbox_name.is_some(),
+    )?;
     if selected.browser && !cli.preset.has_codex() {
         return Err(
             "the browser MCP requires a Codex-capable preset; use rust-codex or rust-multi-agent"
@@ -222,7 +233,12 @@ fn dispatch(
             }
         }
         Action::Orca(_) => {
-            sandbox::ensure_dev(context, project, preset, rocksdb, profile, false, force)?;
+            let ready =
+                sandbox::running_dev_contract_matches(context, project, preset, rocksdb, profile)?
+                    && orca::installed(context, name)?;
+            if !ready {
+                sandbox::ensure_dev(context, project, preset, rocksdb, profile, false, force)?;
+            }
             let link = orca::pairing_link(context, name)?;
             println!(
                 "{link}\npaste this private pairing link into Orca Desktop: Settings → Remote Orca Servers → Add Server"
@@ -267,6 +283,9 @@ fn dispatch(
         Action::Repair(_) => {
             println!("==> reconciling sandbox integrations from trusted sources");
             sandbox::ensure_dev(context, project, preset, rocksdb, profile, true, force)?;
+            if profile.orca {
+                orca::ensure_installed(context, name)?;
+            }
             verify::run(context, project, preset, rocksdb, profile, false)?;
             println!("repaired: {name}");
         }

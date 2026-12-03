@@ -102,6 +102,14 @@ impl Cli {
                 "--rocksdb-host" => rocksdb = Some(PathBuf::from("/opt/rocksdb-10.4.2")),
                 "--wizard" | "--wizzard" => profile.wizard = true,
                 "--config" => profile.config = Some(PathBuf::from(consume_next("--config")?)),
+                "--name" => {
+                    let value = consume_next("--name")?;
+                    let value = value
+                        .to_str()
+                        .ok_or_else(|| "--name must be valid UTF-8".to_owned())?;
+                    profile.sandbox_name =
+                        Some(crate::environment::validate_sandbox_name(value)?.to_owned());
+                }
                 "--memory" => {
                     let value = consume_next("--memory")?;
                     profile.memory = Some(crate::profile::normalize_size(
@@ -716,7 +724,7 @@ Usage:
   sbxr claude [PATH]       Run Claude Code with a Claude subscription
   sbxr pi [PATH]           Run Pi with detected Codex/Claude subscriptions
   sbxr paseo [PATH]        Start the sandbox Paseo daemon and print its SSH URL
-  sbxr orca [PATH]         Enable/start Orca Server and print its Desktop pairing URL
+  sbxr orca [PATH]         Start the default Orca Server and print its Desktop pairing URL
   sbxr isolated [PATH]     Create/reuse a long-lived mountless clone sandbox
   sbxr wizard [PATH]       Interactively choose and save project options, then open it
   sbxr profile [PATH]      Print the protected nonsecret project profile
@@ -738,7 +746,7 @@ Usage:
   sbxr diagnose [PATH]     Summarize the newest redacted diagnostic report
   sbxr review [PATH]       Open a no-OAuth clone-mode review sandbox
   sbxr inspect [PATH]      Show the protected environment declaration
-  sbxr name [PATH]         Print the deterministic sandbox name
+  sbxr name [PATH]         Print the selected sandbox name
   sbxr status [PATH]       Show sandbox and live host Git trust status
   sbxr stop [PATH]         Stop the project sandbox
   sbxr rm [--force] [PATH] Remove sandbox state; host files remain
@@ -750,6 +758,7 @@ Usage:
 Options:
   --wizard, --wizzard      Ask for all optional settings; normal launches stay fast
   --config PATH            Load, validate, and save a nonsecret JSON profile
+  --name NAME              Save a project-specific sandbox name
   --shared | --isolated    Shared host workspace (default) or mountless Git clone
   --network PROFILE        development (default), restricted, or offline
   --memory SIZE            VM memory, for example 8g
@@ -772,7 +781,7 @@ Options:
 
 PATH defaults to the current directory. PRESET is rust-multi-agent (default),
 rust-codex, or rust-claude; SBXR_PRESET sets the same default. The generated
-name is preset-specific unless SBXR_NAME overrides it. SBXR_KIT_ROOT
+name is preset-specific unless a saved --name or SBXR_NAME overrides it. SBXR_KIT_ROOT
 overrides the vendored kit directory. SBXR_STATE_ROOT overrides the protected
 host-side environment-definition directory. Set SBXR_SYNC_AGENT_CONFIG=0 or
 SBXR_SYNC_VSCODE_EXTENSIONS=0 to disable the corresponding host mirror.
@@ -783,7 +792,8 @@ Flags may appear before or after the command. Use `sbxr up -y` for creation
 without opening VS Code.
 GitHub HTTPS/API authentication is host-proxied by default. SSH-agent forwarding
 remains enabled for Git SSH access. Profiles contain no credentials and are saved
-under the protected SBXR_STATE_ROOT. Optional integrations are off by default.
+under the protected SBXR_STATE_ROOT. Orca is installed during default initial
+bootstrap; other optional integrations are off by default.
 --rocksdb-host is opt-in and mounts /opt/rocksdb-10.4.2 read-only; use
 --rocksdb-host=PREFIX or SBXR_ROCKSDB_HOST for another installation."#
     );
@@ -1065,6 +1075,8 @@ mod tests {
             vec![
                 "new".into(),
                 "--memory=8G".into(),
+                "--name".into(),
+                "cargo-wrapper".into(),
                 "/tmp/project".into(),
                 "--cpus".into(),
                 "4".into(),
@@ -1085,6 +1097,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parsed.profile.memory.as_deref(), Some("8g"));
+        assert_eq!(
+            parsed.profile.sandbox_name.as_deref(),
+            Some("cargo-wrapper")
+        );
         assert_eq!(parsed.profile.cpus, Some(4));
         assert_eq!(parsed.profile.network, Some(NetworkProfile::Restricted));
         assert_eq!(parsed.profile.workspace, Some(WorkspaceMode::Isolated));
@@ -1102,5 +1118,7 @@ mod tests {
         assert_eq!(parsed.profile.bin_dirs, ["scripts"]);
         assert!(parsed.profile.wizard);
         assert!(matches!(parsed.action, Action::New(Some(_))));
+
+        assert!(Cli::parse(vec!["--name".into(), "../escape".into()], None).is_err());
     }
 }

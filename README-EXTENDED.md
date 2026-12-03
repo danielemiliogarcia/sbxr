@@ -118,6 +118,8 @@ The default `rust-multi-agent` preset combines:
 - pinned Pi, connected to the Docker-managed Codex and Claude OAuth proxies;
 - the pinned Paseo CLI and a loopback-only Paseo daemon that host Paseo clients
   reach over the sandbox SSH transport;
+- the checksum-pinned Orca Server, installed during initial bootstrap and
+  exposed to Orca Desktop through a dynamically allocated host-loopback port;
 - checksum-pinned Node.js 22.23.4 plus committed npm lockfiles for Pi and
   Paseo (and the optional browser); installation uses `npm ci
   --ignore-scripts` so runtime and transitive package resolution cannot drift
@@ -161,7 +163,7 @@ orchestration.
 | `sbxr claude .` | Run Claude Code |
 | `sbxr pi .` | Run Pi in the multi-agent preset |
 | `sbxr paseo .` | Start the sandbox Paseo daemon and print its SSH URL |
-| `sbxr orca .` | Enable/start optional Orca Server and print its Desktop pairing URL |
+| `sbxr orca .` | Start the default Orca Server and print its Desktop pairing URL |
 | `sbxr isolated .` | Open a long-lived clone-mode sandbox with no writable host workspace mount |
 | `sbxr wizard .` | Interactively configure optional integrations/resources, save, and open |
 | `sbxr profile .` | Print the protected nonsecret profile |
@@ -178,7 +180,7 @@ orchestration.
 | `sbxr commit-pgp-sign --range BASE..HEAD .` | Sign your unsigned commits in an explicit range |
 | `sbxr review .` | No-OAuth, clone-mode review sandbox |
 | `sbxr inspect .` | Show the protected environment declaration and contract state |
-| `sbxr name .` | Print the deterministic name |
+| `sbxr name .` | Print the saved or deterministically generated name |
 | `sbxr status .` | Report sandbox state and the persisted integration-health summary |
 | `sbxr stop .` | Stop while preserving state |
 | `sbxr rm .` | Remove sandbox-local state; host files remain |
@@ -195,12 +197,13 @@ orchestration.
 | `-y`, `--yes-to-all`, `--force` | Off | Approve lifecycle plans and pass Docker `--force`; hardware-signing prompts remain interactive |
 | `--wizard`, `--wizzard` | Off | Ask for all optional project settings; the misspelling remains a compatibility alias |
 | `--config PATH` | None | Load, validate, and save a protected nonsecret JSON project profile |
+| `--name NAME` | Generated | Save a validated project-specific sandbox name; changing it selects a different VM without deleting the old one |
 | `--shared`, `--isolated` | Shared | Use the writable host workspace or a mountless sandbox-local clone; changing it requires recreation |
 | `--network PROFILE` | `development` | Select `development`, `restricted`, or `offline`; reconciled in place |
 | `--memory SIZE`, `--cpus N` | Docker defaults | Set microVM resources; changing them requires recreation |
 | `--root-disk SIZE`, `--docker-disk SIZE` | Docker defaults | Set guest root/nested-Docker disk sizes; changing them requires recreation |
 | `--browser`, `--no-browser` | Off | Enable or disable the isolated Playwright MCP; changing it requires recreation |
-| `--orca`, `--no-orca` | Off | Enable or disable Orca Server; changing it requires recreation |
+| `--orca`, `--no-orca` | On | Enable or disable Orca Server; changing it requires recreation |
 | `--ghcr`, `--no-ghcr` | Off | Enable or disable host-proxied private GHCR access; changing it requires recreation |
 | `--paseo-relay`, `--no-paseo-relay` | Off | Enable or disable Paseo's authenticated relay; reconciled in place and incompatible with `offline` |
 | `--shell-profile PROFILE` | `familiar` | Select `familiar`, `minimal`, or `custom`; reconciled in place |
@@ -210,6 +213,12 @@ orchestration.
 | `--alias-file PATH` | None; repeatable | Select a trusted alias file and imply the custom shell profile |
 | `--bin-dir PATH` | None; repeatable | Select a trusted executable directory and imply the custom shell profile |
 | `--preset PRESET` | `rust-multi-agent` | Select `rust-multi-agent`, `rust-codex`, or `rust-claude`; names and contracts are preset-specific |
+
+On the first sandbox lifecycle command for a canonical directory, sbxr saves a
+protected snapshot of the resolved defaults even when the command uses only
+`-y`. Later commands for that exact directory reuse it. The profile is
+directory-specific and independent of the preset; `-y` approves the Docker
+plan but never selects or replaces project settings.
 | `--rocksdb-host[=PREFIX]` | Off | Mount a trusted host RocksDB installation read-only; changing it requires recreation |
 
 Command-specific options are shown in the command table: `setup --prebuild`,
@@ -225,8 +234,9 @@ copy credentials or perform a missing OAuth login.
 
 Normal launch keeps the opinionated defaults: shared host workspace, the
 multi-agent Rust environment, development networking, host-proxied GitHub,
-forwarded SSH, and the existing editor/shell integrations. Browser, Orca,
-GHCR, the Paseo relay, isolated mode, and tighter network profiles are opt-in.
+forwarded SSH, the editor/shell integrations, and a prepared loopback-only
+Orca Server. Browser, GHCR, the Paseo relay, isolated mode, and tighter network
+profiles are opt-in. Use `--no-orca` when a project should omit Orca entirely.
 Run `sbxr wizard .` only when you want to choose them interactively, or use
 direct flags:
 
@@ -449,7 +459,7 @@ scoped rule. The fast default remains relay-off and the SSH URL remains usable
 when the relay is enabled. Relay mode is incompatible with the `offline`
 network profile.
 
-## Optional browser and Orca integrations
+## Browser and Orca integrations
 
 `--browser` installs the committed `@playwright/mcp` 0.0.83 lock and its exact
 Playwright/Chromium dependency inside a Codex-capable sandbox. npm lifecycle
@@ -458,17 +468,22 @@ in-memory profile for every MCP process, trusts only the sandbox proxy CA, and
 does not share host browser cookies or a control port. The integration is
 registered as `sbxr-browser` after trusted Codex configuration mirroring.
 
-`sbxr orca .` enables the optional Orca kit in the protected project profile,
-installs the checksum-pinned Orca 1.4.247 AppImage by extracting it without
-FUSE, installs its guest-only headless prerequisites including Xvfb and
-`xauth` plus Electron's NSPR runtime, starts `orca serve` as the unprivileged
-sandbox user, and prints its pairing URL. Re-running the command repairs missing prerequisites without
-downloading an already verified AppImage again. The server is published only
-to a Docker-allocated ephemeral host loopback port. sbxr discovers the actual
-mapping, fails closed if it is not loopback-only, and rewrites the endpoint
-embedded in the pairing payload to that port. Paste the URL into Orca Desktop
-under **Settings → Remote Orca Servers → Add Server**. Treat the pairing URL as
-a secret and do not publish the loopback port through a public tunnel.
+New project profiles include the Orca kit and loopback port by default. Initial
+sandbox bootstrap installs the checksum-pinned Orca 1.4.247 AppImage by
+extracting it without FUSE and installs its guest-only headless prerequisites,
+including Xvfb, `xauth`, and Electron's NSPR runtime. `sbxr orca .` starts
+`orca serve` as the unprivileged sandbox user and prints its pairing URL. When
+the selected sandbox is already running with the exact current contract and a
+complete pinned installation, that command skips the unchanged Docker plan and
+the installer. If files or prerequisites are missing, normal reconciliation
+repairs them without downloading an already verified AppImage again.
+
+The server is published only to a Docker-allocated ephemeral host loopback
+port. sbxr discovers the actual mapping, fails closed if it is not
+loopback-only, and rewrites the endpoint embedded in the pairing payload to
+that port. Paste the URL into Orca Desktop under **Settings → Remote Orca
+Servers → Add Server**. Treat the pairing URL as a secret and do not publish
+the loopback port through a public tunnel.
 
 Orca's data volume survives a sandbox recreation. If its lock belongs to the
 previous microVM, sbxr first asks Orca to perform its guarded stale-lock
@@ -477,12 +492,20 @@ the sandbox-local `orcad.lock` after validating its type, owner, permissions,
 PID, and Linux process start time. A lock matching a live process, or any other
 recovery refusal, remains untouched and `sbxr orca` fails closed.
 
-Both integrations are disabled by default and become creation-time contract
-inputs when enabled.
+The browser integration is disabled by default; Orca is installed during the
+default initial bootstrap and can be omitted with `--no-orca`. Both are
+creation-time contract inputs, so changing either choice requires explicit
+sandbox recreation.
 
 ### Upgrade note for existing sandboxes
 
-The Unreleased environment contract replaces Orca's fixed host port with a
+The default Orca setting applies to projects without a saved profile. An
+existing default sandbox that was created without Orca therefore needs one
+explicit `sbxr rm PATH` followed by `sbxr new -y PATH`; host project files
+remain untouched. A saved `--no-orca` profile remains disabled and does not
+drift.
+
+The 0.3.4 environment contract replaced Orca's fixed host port with a
 Docker-allocated loopback port and explicitly disables shared host skills in
 review sandboxes. An Orca-enabled or review sandbox created by an older sbxr
 must therefore be removed and recreated when sbxr reports contract drift. Run
@@ -778,7 +801,7 @@ path, clone or unpack the reviewed revision and use
 
 `publish = false` prevents a misleading `cargo install sbxr` claim: no
 crates.io package exists. Tagged release binaries are built with the exact
-stable compiler recorded in `RUST_RELEASE_VERSION`, currently Rust 1.100.0,
+stable compiler recorded in `RUST_RELEASE_VERSION`, currently Rust 1.100.1,
 while `rust-version = 1.85` remains the tested minimum for source builders.
 Every release build uses `--offline --frozen` against the committed vendor
 tree, runs natively on its target GitHub-hosted runner, smoke-tests the binary
@@ -895,6 +918,14 @@ installed, and the sandbox gets a distinct `rdb` name.
 
 Select one with `--preset rust-codex`. Preset-specific sandbox names prevent
 accidentally reusing a VM with a different agent composition.
+
+The preset is not the sandbox's display name. Save a short name for one project
+with `sbxr --name cargo-wrapper new -y PATH`; later commands for that project
+reuse `cargo-wrapper` automatically while retaining the selected preset's tool
+composition. Changing the saved name selects a new sandbox and never silently
+renames or deletes the old one. Names must remain unique across projects; an
+existing same-name sandbox with another workspace is rejected by the contract
+guard.
 
 ## Subscriptions and customization
 
